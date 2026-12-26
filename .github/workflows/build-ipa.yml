@@ -1,0 +1,82 @@
+name: Build Terminus IPA
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build-ipa.yml"
+      - "Terminus.xcodeproj/**"
+      - "src/**"
+      - "sources/**"
+      - "resources/**"
+      - "third_party/**"
+      - "tests/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-ipa:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@v4
+
+      - name: Check Xcode and iOS SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcodebuild -showsdks
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Upstream static tests
+        run: python3 tests/audit_static.py
+
+      - name: Build Terminus for iPhone
+        shell: bash
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project Terminus.xcodeproj \
+            -target Terminus \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -arch arm64 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY='' \
+            CONFIGURATION_BUILD_DIR="$RUNNER_TEMP/TerminusProducts" \
+            build 2>&1 | tee "$RUNNER_TEMP/Terminus-build.log"
+
+      - name: Package unsigned IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/TerminusProducts/Terminus.app"
+          test -f "$app/Terminus"
+          mkdir -p "$RUNNER_TEMP/package/Payload"
+          cp -R "$app" "$RUNNER_TEMP/package/Payload/Terminus.app"
+          (cd "$RUNNER_TEMP/package" && zip -qry "$GITHUB_WORKSPACE/Terminus-unsigned.ipa" Payload)
+          unzip -t "$GITHUB_WORKSPACE/Terminus-unsigned.ipa" >/dev/null
+          ls -lh "$GITHUB_WORKSPACE/Terminus-unsigned.ipa"
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Terminus-unsigned-IPA
+          path: Terminus-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Terminus-build-log
+          path: ${{ runner.temp }}/Terminus-build.log
+          if-no-files-found: ignore
+          retention-days: 7
